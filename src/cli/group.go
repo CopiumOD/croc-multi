@@ -29,7 +29,7 @@ code, PAKE handshake, key and P2P/relay route. Receivers run plain "croc <code>"
 A group scheduler shares one upload limit between all receivers.`,
 		ArgsUsage: "[filename(s) or folder]",
 		HelpName:  "croc group",
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			&cli.IntFlag{Name: "receivers", Aliases: []string{"n"}, Value: 2, Usage: "number of receivers"},
 			&cli.StringFlag{Name: "names", Usage: "comma separated receiver names (overrides --receivers)"},
 			&cli.StringFlag{Name: "weights", Usage: "comma separated DRR weights, in receiver order (default 1 each)"},
@@ -58,7 +58,7 @@ A group scheduler shares one upload limit between all receivers.`,
 			&cli.IntFlag{Name: "transfers", Value: 4, Usage: "number of ports to use for transfers"},
 			&cli.StringFlag{Name: "socks5", Value: "", Usage: "SOCKS5 proxy address", EnvVars: []string{"SOCKS5_PROXY"}},
 			&cli.StringFlag{Name: "connect", Value: "", Usage: "add a http proxy", EnvVars: []string{"HTTP_PROXY"}},
-		},
+		}, peerAssistFlags()...),
 		Action: groupSend,
 	}
 }
@@ -201,6 +201,12 @@ func groupSend(c *cli.Context) (err error) {
 	files, emptyFolders, totalFolders, err := croc.GetFilesInfoContext(c.Context, fnames, base.ZipFolder, base.GitIgnore, nil)
 	if err != nil {
 		return err
+	}
+	if c.Bool("peer-assist") {
+		return peerAssistSend(c, peerAssistArgs{
+			ids: ids, waitFor: waitFor, startAt: startAt, limit: limit, policy: policy,
+			base: base, newCode: newCode, files: files,
+		})
 	}
 
 	out := os.Stdout

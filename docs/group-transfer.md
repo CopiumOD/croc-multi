@@ -129,14 +129,12 @@ cache, nên lợi ích về thời gian đọc đĩa có thể nhỏ; số lần
   rớt mạng sẽ có thông lượng thấp hơn (gồm cả thời gian chờ). Chỉ số Jain nên
   tính trong khoảng mọi người nhận cùng hoạt động.
 
-## 7. Điểm mở rộng cho mô hình 2
+## 7. Mô hình 2
 
-* `Scheduler` có thể đăng ký thêm các máy nhận đóng vai trò chuyển tiếp.
-* `Source` là interface: có thể cài đặt nguồn lấy chunk từ máy nhận khác.
-* `croc.GroupHooks.ReadAt` cho phép thay nguồn dữ liệu mà không sửa croc.
-* Hướng đề xuất: người gửi làm tracker, cấp mã room relay cho từng cặp máy nhận
-  (khỏi cần NAT traversal), chuyển tiếp theo chuỗi/cây pipeline, kiểm tra từng
-  chunk bằng Merkle tree gửi qua kênh PAKE.
+Mô hình 2 (máy nhận chuyển tiếp cho nhau) đã có: `croc group --peer-assist`
+ở máy gửi và `croc join <mã>` ở máy nhận. Xem [peer-assisted.md](peer-assisted.md).
+Mô hình 2 dùng lại bộ chia băng thông (`Scheduler`), cách hẹn giờ bắt đầu và
+cách tạo mã của mô hình 1, nhưng có giao thức dữ liệu riêng (`src/peerassist/`).
 
 ## 8. Test
 

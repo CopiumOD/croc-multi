@@ -116,6 +116,7 @@ func newApp() *cli.App {
 			Action:   send,
 		},
 		groupCommand(),
+		joinCommand(),
 		{
 			Name:        "store",
 			Usage:       "upload encrypted files for later download",
