@@ -145,6 +145,10 @@ type Options struct {
 	// stdin. It runs on a croc goroutine and must return when ctx ends. An
 	// error other than ctx's counts as no.
 	Prompt func(ctx context.Context, q Question) (bool, error) `json:"-"`
+
+	// Group, when set, connects this sender session to a group-transfer
+	// coordinator (see group_hooks.go and src/grouptransfer).
+	Group *GroupHooks `json:"-"`
 }
 
 // TransportMode controls how a sender selects the file-data connection after
@@ -3947,6 +3951,8 @@ func (c *Client) sendData(i int, dataConn *comm.Comm, fread *os.File, queue *req
 	payload := make([]byte, 8+chunkSize)
 	var encryptedBuffer []byte
 	var compressedBuffer []byte
+	groupCtx, cancelGroup := c.attemptContext(attempt)
+	defer cancelGroup()
 	for {
 		if err := c.ctxErr(); err != nil {
 			log.Tracef("stopping send %d: %v", i, err)
@@ -3960,7 +3966,7 @@ func (c *Client) sendData(i int, dataConn *comm.Comm, fread *os.File, queue *req
 			return
 		}
 
-		n, errRead := fread.ReadAt(payload[8:], readingPos)
+		n, errRead := c.groupReadAt(fread, payload[8:], readingPos)
 		if n == 0 {
 			if attempt.ctx != nil && attempt.ctx.Err() != nil {
 				return
@@ -3969,6 +3975,9 @@ func (c *Client) sendData(i int, dataConn *comm.Comm, fread *os.File, queue *req
 				errRead = io.ErrUnexpectedEOF
 			}
 			attempt.report(errRead)
+			return
+		}
+		if err := c.groupAcquire(groupCtx, n); err != nil {
 			return
 		}
 		if c.limiter != nil {
@@ -4009,6 +4018,7 @@ func (c *Client) sendData(i int, dataConn *comm.Comm, fread *os.File, queue *req
 				}
 				return
 			}
+			c.groupChunkSent(n)
 			if queue.progress != nil {
 				queue.progress(readingPos, n)
 			} else {

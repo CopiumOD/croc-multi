@@ -53,19 +53,40 @@ func (c *Client) prepareFile(index int, algorithm string, scratch *filePreparati
 		return err
 	}
 
-	if !c.Options.NoCompress && fileInfo.Mode.IsRegular() && fileInfo.Size > 0 {
-		if scratch.compressionSample == nil {
-			scratch.compressionSample = make([]byte, compressionSampleSize)
+	compute := func() ([]byte, bool, error) {
+		compressed := false
+		if !c.Options.NoCompress && fileInfo.Mode.IsRegular() && fileInfo.Size > 0 {
+			if scratch.compressionSample == nil {
+				scratch.compressionSample = make([]byte, compressionSampleSize)
+			}
+			compressed, scratch.compressionOutput = shouldCompressFile(
+				fullPath,
+				scratch.compressionSample,
+				scratch.compressionOutput,
+			)
 		}
-		c.FilesToTransfer[index].IsCompressed, scratch.compressionOutput = shouldCompressFile(
-			fullPath,
-			scratch.compressionSample,
-			scratch.compressionOutput,
-		)
+		hash, err := c.stop.hash(fullPath, algorithm, fileInfo.Size > 1e7)
+		return hash, compressed, err
 	}
-	hash, err := c.stop.hash(fullPath, algorithm, fileInfo.Size > 1e7)
+	var hash []byte
+	var compressed bool
+	if h := c.groupHooks(); h != nil && h.PrepareFile != nil {
+		hash, compressed, err = h.PrepareFile(PrepareKey{
+			Path:       fullPath,
+			Algorithm:  algorithm,
+			Size:       before.Size(),
+			ModTime:    before.ModTime(),
+			Mode:       before.Mode(),
+			NoCompress: c.Options.NoCompress,
+		}, compute)
+	} else {
+		hash, compressed, err = compute()
+	}
 	if err != nil {
 		return err
+	}
+	if !c.Options.NoCompress && fileInfo.Mode.IsRegular() && fileInfo.Size > 0 {
+		c.FilesToTransfer[index].IsCompressed = compressed
 	}
 	after, err := os.Lstat(fullPath)
 	if err != nil {

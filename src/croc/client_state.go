@@ -31,6 +31,11 @@ func (c *Client) lifecycleSnapshot() transferLifecycle {
 }
 
 func (c *Client) updateLifecycle(update func(*transferLifecycle)) {
+	before, after := c.applyLifecycle(update)
+	c.reportGroupStages(before, after)
+}
+
+func (c *Client) applyLifecycle(update func(*transferLifecycle)) (before, after transferLifecycle) {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 	state := transferLifecycle{
@@ -41,6 +46,7 @@ func (c *Client) updateLifecycle(update func(*transferLifecycle)) {
 		CloseChannels:       c.Step5CloseChannels,
 		Successful:          c.SuccessfulTransfer,
 	}
+	before = state
 	update(&state)
 	c.Step1ChannelSecured = state.ChannelSecured
 	c.Step2FileInfoTransferred = state.FileInfoTransferred
@@ -48,6 +54,7 @@ func (c *Client) updateLifecycle(update func(*transferLifecycle)) {
 	c.Step4FileTransferred = state.FileTransferred
 	c.Step5CloseChannels = state.CloseChannels
 	c.SuccessfulTransfer = state.Successful
+	return before, state
 }
 
 func (c *Client) resetLifecycle() {
@@ -175,5 +182,25 @@ func (c *Client) finishProgress() {
 	c.barMu.RUnlock()
 	if bar != nil {
 		_ = bar.Finish()
+	}
+}
+
+// reportGroupStages tells a group coordinator about newly reached stages. It
+// runs after lifecycleMu is released so a hook may read client state.
+func (c *Client) reportGroupStages(before, after transferLifecycle) {
+	if c.Options.Group == nil {
+		return
+	}
+	if !before.ChannelSecured && after.ChannelSecured {
+		c.groupStage(GroupStageSecured)
+	}
+	if !before.RecipientRequested && after.RecipientRequested {
+		c.groupStage(GroupStageReady)
+	}
+	if !before.FileTransferred && after.FileTransferred {
+		c.groupStage(GroupStageTransferring)
+	}
+	if !before.Successful && after.Successful {
+		c.groupStage(GroupStageCompleted)
 	}
 }
