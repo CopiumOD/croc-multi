@@ -77,6 +77,9 @@ func newApp() *cli.App {
    Receive a file using code:
       croc secret-code
 
+   Send one file to several receivers at once (one code each):
+      croc group --receivers 5 --limit 10M --scheduler drr file.zip
+
    Store files for later download:
       croc store --downloads 3 --expiration 3d file.txt
 
@@ -112,6 +115,7 @@ func newApp() *cli.App {
 			HelpName: "croc send",
 			Action:   send,
 		},
+		groupCommand(),
 		{
 			Name:        "store",
 			Usage:       "upload encrypted files for later download",
