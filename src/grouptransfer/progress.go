@@ -16,6 +16,14 @@ type GroupProgress struct {
 	Failed    int
 	Active    int
 
+	// Start gate: Started is false while data is held back.
+	Started     bool
+	StartedAt   time.Time
+	StartReason string
+	Ready       int // receivers that have reached READY at least once
+	WaitFor     int
+	StartAt     time.Time // scheduled start, zero if none
+
 	// Fairness is Jain's index over the average throughput of receivers
 	// that have received data (1 = perfectly even).
 	Fairness float64
@@ -60,6 +68,12 @@ func (m *Manager) Progress() GroupProgress {
 		}
 	}
 	g.Fairness = JainIndex(rates)
+	g.Started, g.StartedAt, g.StartReason = m.Started()
+	m.mu.Lock()
+	g.Ready = len(m.readySeen)
+	m.mu.Unlock()
+	g.WaitFor = m.cfg.WaitFor
+	g.StartAt = m.cfg.StartAt
 	if m.source != nil {
 		g.Source = m.source.Stats()
 	}

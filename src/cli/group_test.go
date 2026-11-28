@@ -54,3 +54,35 @@ func TestWriteGroupReport(t *testing.T) {
 		t.Fatalf("report %+v", r)
 	}
 }
+
+func TestParseGroupStart(t *testing.T) {
+	loc := time.FixedZone("ICT", 7*3600)
+	now := time.Date(2026, 11, 26, 9, 30, 0, 0, loc)
+	cases := []struct {
+		after time.Duration
+		at    string
+		want  time.Time
+	}{
+		{0, "", time.Time{}},
+		{10 * time.Second, "", now.Add(10 * time.Second)},
+		{0, "10:00", time.Date(2026, 11, 26, 10, 0, 0, 0, loc)},
+		{0, "10h", time.Date(2026, 11, 26, 10, 0, 0, 0, loc)},
+		{0, "10:00:30", time.Date(2026, 11, 26, 10, 0, 30, 0, loc)},
+		{0, "08:00", time.Date(2026, 11, 27, 8, 0, 0, 0, loc)}, // passed today -> tomorrow
+		{0, "2026-11-27 10:00", time.Date(2026, 11, 27, 10, 0, 0, 0, loc)},
+	}
+	for _, c := range cases {
+		got, err := parseGroupStart(c.after, c.at, now)
+		if err != nil || !got.Equal(c.want) {
+			t.Fatalf("parseGroupStart(%v, %q) = %v, %v; want %v", c.after, c.at, got, err, c.want)
+		}
+	}
+	for _, bad := range []struct {
+		after time.Duration
+		at    string
+	}{{time.Second, "10:00"}, {0, "tomorrow"}, {0, "2026-11-25 10:00"}, {-time.Second, ""}} {
+		if _, err := parseGroupStart(bad.after, bad.at, now); err == nil {
+			t.Fatalf("expected error for %v %q", bad.after, bad.at)
+		}
+	}
+}

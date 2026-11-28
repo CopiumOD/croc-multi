@@ -56,6 +56,22 @@ type Config struct {
 	// receiver's.
 	NewCode func() (string, error)
 
+	// Start gate. Receivers may join, run PAKE and accept the offer at any
+	// time, but no file data moves until the gate opens. With neither field
+	// set the gate is open from the start (each receiver starts at once).
+	// With both set, whichever condition comes first opens it. Once open it
+	// stays open: later receivers start as soon as they are ready.
+	//
+	// WaitFor opens the gate once this many receivers are READY (joined and
+	// accepted). Receivers that end FAILED while waiting lower the bar to
+	// the ones still alive.
+	WaitFor int
+	// StartAt opens the gate at this time, with whoever is ready.
+	StartAt time.Time
+	// OnStart, when set, is called once when the gate opens with the number
+	// of ready receivers and the reason.
+	OnStart func(ready int, reason string)
+
 	// OnEvent, when set, receives every receiver state change.
 	OnEvent func(Event)
 }
@@ -94,6 +110,13 @@ type Manager struct {
 	started bool
 	startAt time.Time
 	wg      sync.WaitGroup
+
+	// start gate (WaitFor)
+	gate       chan struct{}
+	gateOnce   sync.Once
+	readySeen  map[string]bool
+	gateAt     time.Time
+	gateReason string
 }
 
 // NewManager prepares a group for the given files (as returned by
@@ -134,6 +157,11 @@ func NewManager(cfg Config, files, emptyFolders []croc.FileInfo, totalFolders in
 		peers:        map[string]*PeerSession{},
 		cancels:      map[string]context.CancelFunc{},
 		rooms:        map[string]string{},
+		gate:         make(chan struct{}),
+		readySeen:    map[string]bool{},
+	}
+	if cfg.WaitFor <= 0 && cfg.StartAt.IsZero() {
+		m.openGateLocked(0, "")
 	}
 	if !cfg.DisableSharedSource {
 		m.source = NewSharedSource(cfg.CacheBytes)
@@ -239,7 +267,79 @@ func (m *Manager) Start(ctx context.Context) error {
 	for _, id := range m.order {
 		m.launchLocked(m.peers[id])
 	}
+	if !m.cfg.StartAt.IsZero() {
+		time.AfterFunc(max(time.Until(m.cfg.StartAt), 0), func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.openGateLocked(len(m.readySeen), "scheduled start time")
+		})
+	}
 	return nil
+}
+
+// Started reports whether the start gate is open, when and why it opened.
+func (m *Manager) Started() (open bool, at time.Time, reason string) {
+	select {
+	case <-m.gate:
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return true, m.gateAt, m.gateReason
+	default:
+		return false, time.Time{}, ""
+	}
+}
+
+// waitGate blocks a session's data until the group may start.
+func (m *Manager) waitGate(ctx context.Context) error {
+	select {
+	case <-m.gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) openGateLocked(ready int, reason string) {
+	m.gateOnce.Do(func() {
+		m.gateAt = time.Now()
+		m.gateReason = reason
+		close(m.gate)
+		if reason != "" && m.cfg.OnStart != nil {
+			go m.cfg.OnStart(ready, reason)
+		}
+	})
+}
+
+// checkGate opens the gate once WaitFor receivers are ready, or once every
+// receiver that has not failed is ready.
+func (m *Manager) checkGate() {
+	if m.cfg.WaitFor <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ready := len(m.readySeen)
+	alive := 0
+	for _, p := range m.peers {
+		if p.currentState() != Failed {
+			alive++
+		}
+	}
+	switch {
+	case ready >= m.cfg.WaitFor:
+		m.openGateLocked(ready, fmt.Sprintf("%d receivers ready", ready))
+	case ready > 0 && ready >= alive:
+		m.openGateLocked(ready, fmt.Sprintf("%d ready, the others failed", ready))
+	case m.cfg.StartAt.IsZero() && alive == 0:
+		m.openGateLocked(0, "every receiver failed")
+	}
+}
+
+func (m *Manager) markReady(id string) {
+	m.mu.Lock()
+	m.readySeen[id] = true
+	m.mu.Unlock()
+	m.checkGate()
 }
 
 func (m *Manager) launchLocked(p *PeerSession) {
@@ -294,6 +394,12 @@ func (m *Manager) transition(p *PeerSession, to PeerState, err error) {
 	if m.cfg.OnEvent != nil {
 		m.cfg.OnEvent(Event{Time: time.Now(), PeerID: p.id, From: from, To: to, Err: err})
 	}
+	switch to {
+	case Ready:
+		m.markReady(p.id)
+	case Failed:
+		m.checkGate()
+	}
 }
 
 // sessionOptions builds one receiver's croc options with the group hooks.
@@ -312,7 +418,12 @@ func (m *Manager) sessionOptions(p *PeerSession) croc.Options {
 	o.ExcludeFile = append([]string(nil), m.cfg.Base.ExcludeFile...)
 	id := p.id
 	hooks := &croc.GroupHooks{
-		AcquireSend: func(ctx context.Context, n int) error { return m.sched.Acquire(ctx, id, n) },
+		AcquireSend: func(ctx context.Context, n int) error {
+			if err := m.waitGate(ctx); err != nil {
+				return err
+			}
+			return m.sched.Acquire(ctx, id, n)
+		},
 		OnChunkSent: func(n int) {
 			p.addSent(n)
 			if s := p.currentState(); s == Ready || s == Authenticated {

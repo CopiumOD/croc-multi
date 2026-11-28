@@ -40,6 +40,10 @@ A group scheduler shares one upload limit between all receivers.`,
 			&cli.StringFlag{Name: "cache", Value: "64M", Usage: "shared chunk cache size (0 disables the cache)"},
 			&cli.BoolFlag{Name: "no-shared-source", Usage: "baseline: every session reads the file itself"},
 			&cli.BoolFlag{Name: "no-shared-hash", Usage: "baseline: every session hashes the file itself"},
+			&cli.DurationFlag{Name: "start-after", Usage: "hold the data and start everyone together this long after the codes are shown, e.g. 10s, 5m"},
+			&cli.StringFlag{Name: "start-at", Usage: "hold the data and start everyone together at this local time, e.g. 10:00, 10:00:30 or \"2026-11-27 10:00\""},
+			&cli.IntFlag{Name: "wait-for", Usage: "hold the data until this many receivers have joined and accepted (with --start-*: whichever comes first)"},
+			&cli.BoolFlag{Name: "wait-all", Usage: "same as --wait-for with the number of receivers"},
 			&cli.IntFlag{Name: "retries", Value: 3, Usage: "new sessions a receiver gets after its session fails"},
 			&cli.DurationFlag{Name: "join-timeout", Usage: "fail receivers that have not joined after this long (0 = wait)"},
 			&cli.StringFlag{Name: "report", Usage: "write a JSON report of the run to this file"},
@@ -120,6 +124,17 @@ func groupSend(c *cli.Context) (err error) {
 	}
 	if len(ids) > c.Int("max-receivers") {
 		return fmt.Errorf("%d receivers exceed --max-receivers %d", len(ids), c.Int("max-receivers"))
+	}
+	waitFor := c.Int("wait-for")
+	if c.Bool("wait-all") {
+		waitFor = len(ids)
+	}
+	if waitFor < 0 || waitFor > len(ids) {
+		return fmt.Errorf("--wait-for must be between 0 and the number of receivers (%d)", len(ids))
+	}
+	startAt, err := parseGroupStart(c.Duration("start-after"), c.String("start-at"), time.Now())
+	if err != nil {
+		return err
 	}
 	limit, err := grouptransfer.ParseRate(c.String("limit"))
 	if err != nil {
@@ -207,6 +222,11 @@ func groupSend(c *cli.Context) (err error) {
 		MaxRetries:           retriesFlag(c.Int("retries")),
 		JoinTimeout:          c.Duration("join-timeout"),
 		NewCode:              newCode,
+		WaitFor:              waitFor,
+		StartAt:              startAt,
+		OnStart: func(ready int, reason string) {
+			printf("[%s] START: sending to %d receiver(s) (%s)\n", time.Now().Format("15:04:05"), ready, reason)
+		},
 		OnEvent: func(e grouptransfer.Event) {
 			line := fmt.Sprintf("[%s] %s: %s -> %s", e.Time.Format("15:04:05"), e.PeerID, e.From, e.To)
 			if e.Err != nil {
@@ -228,6 +248,17 @@ func groupSend(c *cli.Context) (err error) {
 	}
 	printf("Group transfer: %d file(s), %s, %d receiver(s), scheduler %s, limit %s\n",
 		len(files), humanSize(m.TotalSize()), len(ids), policy, limitLabel(limit))
+	switch {
+	case waitFor > 0 && !startAt.IsZero():
+		printf("Data starts when %d receiver(s) have joined and accepted, or at %s, whichever comes first.\n", waitFor, startAt.Format("15:04:05 02/01"))
+	case waitFor > 0:
+		printf("Data starts when %d receiver(s) have joined and accepted.\n", waitFor)
+	case !startAt.IsZero():
+		printf("Data starts at %s (in %s). Receivers can join before that.\n", startAt.Format("15:04:05 02/01"), time.Until(startAt).Round(time.Second))
+	}
+	if !startAt.IsZero() && time.Until(startAt) > 2*time.Hour {
+		printf("Warning: receivers that join more than ~3h before the start may be disconnected by croc's idle timeout; ask them to join closer to the start.\n")
+	}
 	printf("Give each receiver their own command:\n")
 	for i, id := range ids {
 		p, errAdd := m.AddPeer(id, weights[i])
@@ -307,6 +338,16 @@ func compactProgress(g grouptransfer.GroupProgress) string {
 		}
 		fmt.Fprintf(&b, "%s %s %.0f%%", p.ID, p.State, p.Percent())
 	}
+	if !g.Started {
+		wait := fmt.Sprintf("%d ready", g.Ready)
+		if g.WaitFor > 0 {
+			wait = fmt.Sprintf("%d/%d ready", g.Ready, g.WaitFor)
+		}
+		if !g.StartAt.IsZero() {
+			wait += fmt.Sprintf(", starts in %s", max(time.Until(g.StartAt), 0).Round(time.Second))
+		}
+		return fmt.Sprintf("%s  (waiting to start: %s)\n", b.String(), wait)
+	}
 	return fmt.Sprintf("%s  (done %d/%d)\n", b.String(), g.Completed, len(g.Peers))
 }
 
@@ -336,6 +377,8 @@ type groupReport struct {
 	PrepareComputes int64                     `json:"hash_computed"`
 	PrepareHits     int64                     `json:"hash_reused"`
 	Source          grouptransfer.SourceStats `json:"source"`
+	StartedAt       string                    `json:"started_at,omitempty"`
+	StartReason     string                    `json:"start_reason,omitempty"`
 	Peers           []groupReportPeer         `json:"peers"`
 }
 
@@ -365,6 +408,7 @@ func writeGroupReport(path string, g grouptransfer.GroupProgress, limit int64) e
 		Policy: string(g.Policy), LimitBytesPerS: limit, TotalSize: g.TotalSize, SentBytes: g.SentBytes,
 		ElapsedSeconds: g.Elapsed.Seconds(), Completed: g.Completed, Failed: g.Failed,
 		JainFairness: g.Fairness, PrepareComputes: g.PrepareComputes, PrepareHits: g.PrepareHits, Source: g.Source,
+		StartedAt: ts(g.StartedAt), StartReason: g.StartReason,
 	}
 	for _, p := range g.Peers {
 		rp := groupReportPeer{
@@ -399,4 +443,41 @@ func groupShellQuote(s string) string {
 		}
 	}
 	return s
+}
+
+// parseGroupStart turns --start-after / --start-at into a start time (zero
+// when neither is set). A clock time that has already passed today means
+// tomorrow.
+func parseGroupStart(after time.Duration, at string, now time.Time) (time.Time, error) {
+	at = strings.TrimSpace(at)
+	if after < 0 {
+		return time.Time{}, errors.New("--start-after must be positive")
+	}
+	if after > 0 && at != "" {
+		return time.Time{}, errors.New("use either --start-after or --start-at, not both")
+	}
+	if after > 0 {
+		return now.Add(after), nil
+	}
+	if at == "" {
+		return time.Time{}, nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", time.RFC3339} {
+		if t, err := time.ParseInLocation(layout, at, now.Location()); err == nil {
+			if !t.After(now) {
+				return time.Time{}, fmt.Errorf("--start-at %s is in the past", at)
+			}
+			return t, nil
+		}
+	}
+	for _, layout := range []string{"15:04:05", "15:04", "15h04", "15h"} {
+		if t, err := time.ParseInLocation(layout, at, now.Location()); err == nil {
+			start := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), t.Second(), 0, now.Location())
+			if !start.After(now) {
+				start = start.AddDate(0, 0, 1)
+			}
+			return start, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid --start-at %q (examples: 10:00, 10:00:30, 10h, \"2026-11-27 10:00\")", at)
 }
