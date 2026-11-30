@@ -3,7 +3,7 @@
 Ở mô hình 1 (Star), máy gửi phải upload **N bản** cho N người nhận, nên
 đường upload của máy gửi là nút thắt. Ở mô hình 2, mỗi máy nhận vừa tải
 vừa **chuyển tiếp** các chunk đã kiểm tra cho máy nhận khác, nên máy gửi chỉ
-upload khoảng 1 đến 2 bản dù có bao nhiêu người nhận.
+upload khoảng 1 đến 3 bản dù có bao nhiêu người nhận.
 
 ## 1. Cách dùng
 
@@ -102,11 +102,11 @@ với 8). Khi máy nhận upload yếu, phần băng thông máy gửi còn th�
 ## 4. Kết quả đo
 
 Điều kiện: 1 máy, relay cục bộ, file ngẫu nhiên 57,2 MiB, 5 người nhận, máy
-gửi giới hạn 20 MB/s (`--limit 20M`, giả lập đường upload của máy gửi). Upload
+gửi giới hạn 20 MiB/s (`--limit 20M`, giả lập đường upload của máy gửi). Upload
 của máy nhận giả lập bằng `croc join --upload-limit`. Thời gian là lúc người
 nhận cuối cùng xong, tính từ lúc bắt đầu gửi. Cả 5 bản đều khớp md5 trong mọi lần chạy.
 
-| Cách gửi | Máy nhận upload không giới hạn | Máy nhận upload 10 MB/s | Máy nhận upload 5 MB/s | Máy gửi upload |
+| Cách gửi | Máy nhận upload không giới hạn | Máy nhận upload 10 MiB/s | Máy nhận upload 5 MiB/s | Máy gửi upload |
 | --- | --- | --- | --- | --- |
 | Mô hình 1 (`croc group`) | 14,3 s | 14,3 s | 14,3 s | 5 bản |
 | Mô hình 2, star | 14,4 s | 14,4 s | 14,4 s | 5 bản |
@@ -116,13 +116,16 @@ nhận cuối cùng xong, tính từ lúc bắt đầu gửi. Cả 5 bản đề
 
 Nhận xét:
 
-* Khi upload máy gửi là nút thắt, mô hình 2 nhanh hơn mô hình 1 từ 1,4 đến 4,8 lần
-  và máy gửi upload ít hơn 2 đến 5 lần.
+* Khi upload máy gửi là nút thắt, chuỗi và hybrid luôn nhanh hơn mô hình 1: từ 1,2 lần
+  (chuỗi, máy nhận 5 MiB/s) đến 4,7 lần (chuỗi, máy nhận không giới hạn). Máy gửi
+  upload ít hơn 1,6 đến 5 lần.
 * `tree` thường có thể **chậm hơn** mô hình 1 nếu máy nhận upload yếu (23,1 s so với
   14,3 s), vì mỗi nút phải nuôi k con. `hybrid` khắc phục điều này và luôn
   tốt hơn mô hình 1 trong các lần đo.
 * Thử ngắt một nút giữa (R1, đang nuôi R3) khi đang gửi rồi chạy lại: R3 được
   chuyển về máy gửi, R1 vào lại, dùng lại 162/229 chunk có sẵn trên đĩa, cả 5 bản khớp md5.
+
+Kịch bản test chạy bằng lệnh croc (không cần Go) nằm ở [kich-ban-test.md](kich-ban-test.md).
 
 Kiểm thử tự động (`go test ./src/peerassist/`): cây 6 người nhận, thư mục có
 chunk vắt qua nhiều file và file rỗng, nút giữa bị ngắt, máy chuyển tiếp sửa dữ

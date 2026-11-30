@@ -1,648 +1,261 @@
-<p align="center">
-  <a href="https://getcroc.com"><img src="web/src/assets/croc.jpg" width="408px" border="0" alt="croc"></a>
-  <br>
-  <a href="https://github.com/schollz/croc/releases/latest"><img src="https://img.shields.io/github/v/release/schollz/croc" alt="Version"></a>
-  <a href="https://github.com/schollz/croc/actions/workflows/ci.yml"><img src="https://github.com/schollz/croc/actions/workflows/ci.yml/badge.svg" alt="Build Status"></a>
-  <a href="https://github.com/sponsors/schollz"><img alt="GitHub Sponsors" src="https://img.shields.io/github/sponsors/schollz"></a>
-</p>
-<p align="center">
-  <strong>This project’s future depends on community support. <a href="https://github.com/sponsors/schollz">Become a sponsor today</a>.</strong>
-</p>
+# croc-multi: gửi một file cho nhiều người bằng croc
 
+`croc-multi` mở rộng [croc](https://github.com/schollz/croc), công cụ gửi file mã hoá đầu-cuối chỉ bằng một mã ngắn. croc gốc chỉ gửi **một-một**: muốn gửi cho 5 người thì phải chạy 5 lần, người sau chờ người trước. Bản này thêm gửi **một-nhiều** theo hai mô hình:
 
-## About
+- **Mô hình 1 (Star), lệnh `croc group`.** Một lệnh gửi cho cả nhóm. Mỗi người nhận có mã và phiên croc riêng, và nhận bằng croc bình thường. Máy gửi băm và đọc file một lần cho cả nhóm, chia băng thông bằng DRR và hẹn được giờ bắt đầu.
+- **Mô hình 2 (peer-assisted), lệnh `croc group --peer-assist`.** Máy nhận vừa tải vừa chuyển tiếp cho nhau từng chunk đã kiểm tra SHA-256, nên máy gửi chỉ upload 1 đến khoảng 3 bản dù có bao nhiêu người. Người nhận dùng lệnh mới `croc join`.
 
-`croc` is a tool that allows any two computers to simply and securely transfer files and folders. AFAIK, _croc_ is the only CLI file-transfer tool that does **all** of the following:
+Mọi lệnh cũ của croc vẫn chạy như trước (`croc send`, `croc <mã>`, `croc relay`...). README gốc của croc (tiếng Anh) nằm ở [README.croc.md](README.croc.md).
 
-- Allows **any two computers** to transfer data (p2p with relay fallback)
-- Provides **end-to-end encryption** (using PAKE)
-- Enables easy **cross-platform** transfers (Windows, Linux, Mac, [Browser](https://getcroc.com))
-- Allows **multiple file** transfers
-- Allows **resuming transfers** that are interrupted
-- No need for local server or port-forwarding
-- **IPv6-first** with IPv4 fallback
-- Can **use a proxy**, like Tor
+**Mục lục:** [1. Cải tiến](#1-cải-tiến-so-với-croc-gốc) · [2. Kết quả đo](#2-kết-quả-đo) · [3. Cài đặt](#3-cài-đặt) · [4. Hướng dẫn sử dụng](#4-hướng-dẫn-sử-dụng) · [5. Kịch bản test](#5-kiểm-chứng-cải-tiến-bằng-kịch-bản-test) · [6. Kiến trúc](#6-kiến-trúc-và-mã-nguồn) · [7. Hạn chế](#7-hạn-chế)
 
-For more information about `croc`, see [my blog post](https://schollz.com/tinker/croc6/) or read a [recent interview I did](https://console.substack.com/p/console-91).
+## 1. Cải tiến so với croc gốc
 
-![Example](src/install/customization.gif)
+| Vấn đề khi dùng croc gốc cho cả nhóm | Cải tiến trong croc-multi | Cách dùng | Kịch bản test |
+| --- | --- | --- | --- |
+| Gửi cho N người phải chạy N lệnh, người sau chờ người trước xong | Một lệnh gửi cho cả nhóm. Mỗi người một mã, một phiên riêng, mọi người nhận song song | `croc group -n 5 file` | 1 |
+| Máy gửi băm và đọc lại cả file cho từng người | Băm một lần rồi dùng lại cho mọi người. Mọi phiên đọc qua một nguồn chung có cache 64 MiB | mặc định | 2 |
+| Không có giới hạn băng thông chung; `--throttleUpload` áp riêng từng phiên | `--limit` là giới hạn của cả nhóm, chia bằng DRR có trọng số. Phần băng thông ai không dùng được chuyển cho người khác | `--limit 20M --weights 2,1,1` | 3 |
+| Không hẹn được giờ; ai vào trước nhận trước | Giữ dữ liệu đến khi đủ người hoặc đến giờ hẹn | `--wait-all`, `--wait-for 20`, `--start-at 10:00` | 4 |
+| Máy gửi phải upload N bản nên đường upload là nút thắt | Máy nhận chuyển tiếp cho nhau theo cây, chuỗi hoặc hybrid. Máy gửi chỉ upload 1 đến khoảng 3 bản | `--peer-assist --topology hybrid` | 5 |
+| Khi máy nhận chuyển tiếp cho nhau, một máy rớt sẽ làm kẹt các máy phía sau nó | Tracker chuyển các máy con sang cha khác. Máy rớt chạy lại đúng lệnh cũ thì chỉ tải phần còn thiếu | tự động | 6 |
+| Dữ liệu đi qua máy của người nhận khác có thể bị sửa | Mỗi chunk có SHA-256 trong manifest của máy gửi. Chunk sai bị bỏ; 3 chunk sai thì cắt link và không cho máy đó làm cha nữa | tự động | 7 |
+| Khó đo đạc để so sánh | Báo cáo JSON: thời gian, thông lượng từng người, chỉ số công bằng Jain, số lần băm, số lần đọc đĩa, số bản máy gửi đã upload | `--report run.json` | mọi kịch bản |
 
-## No-install
+Bảo mật giữ nguyên mức của croc. Mỗi người nhận xác thực bằng mã riêng qua PAKE. Ở mô hình 2, mỗi link giữa hai máy nhận có phòng relay và khoá AES-256-GCM ngẫu nhiên riêng, nên relay và người ngoài nhóm không đọc được dữ liệu.
 
-You can use croc without installing anything at [getcroc.com](https://getcroc.com).
+## 2. Kết quả đo
 
-The browser version is fully compatible with the CLI, so you can send and receive files between them.
+Số liệu dưới đây lấy từ một lần chạy `scripts/test-cai-tien.sh` (mục 5) ngày 30/11/2026. Điều kiện: một máy Linux, relay cục bộ, file ngẫu nhiên 57,2 MiB, 5 người nhận, upload máy gửi giới hạn 20 MiB/s. Cả 27 mục kiểm tra đều đạt, và mọi bản nhận đều khớp SHA-256 với file gốc.
 
-## Install
+**Thời gian đến khi người nhận cuối xong, tính từ lúc bắt đầu gửi (kịch bản 5):**
 
-You can download [the latest release for your system](https://github.com/schollz/croc/releases/latest), or install a release from the command-line:
+| Cách gửi | Máy nhận upload thoải mái | Máy nhận upload 5 MiB/s | Số bản máy gửi upload |
+| --- | --- | --- | --- |
+| Mô hình 1 (`croc group`) | 14,28 s | 14,28 s | 5 |
+| Mô hình 2, cây k=2 (`tree`) | 5,88 s | 23,06 s | 2 |
+| Mô hình 2, chuỗi (`chain`) | 3,00 s | 11,62 s | 1 |
+| Mô hình 2, `hybrid` k=2 | 6,32 s | 10,09 s | 2,17 / 3,23 |
 
-```bash
-curl https://getcroc.com | bash
-```
+**Các cải tiến khác (kịch bản 1 đến 4, 6, 7):**
 
-The installer places **croc** and **croc-update** in the same directory. Standalone
-release archives include both binaries too. To upgrade:
+| Kịch bản | Khi không có cải tiến | croc-multi |
+| --- | --- | --- |
+| 1. Gửi cho 5 người | Gửi lần lượt: 5 lệnh. Người cuối chờ 13,01 s mới bắt đầu nhận; cả nhóm xong sau 16,18 s | 1 lệnh. Cả nhóm bắt đầu sau 0,24 s, xong sau 14,63 s |
+| 2. Băm và đọc file | Mỗi phiên tự làm: 5 lần băm, 9.160 lượt đọc đĩa (286,1 MiB) | 1 lần băm, 1.832 lượt đọc đĩa (57,2 MiB); Jain 1,000 |
+| 3. Trọng số 2, 1, 1 | Không chia được: mỗi phiên croc tự giới hạn riêng | An xong lúc 5,71 s, Binh và Chi lúc 8,54 s và 8,55 s (lý thuyết 5,72 s và 8,58 s) |
+| 4. 3 người vào cách nhau 2 s | Không hẹn giờ: bắt đầu lệch nhau 4,01 s, xong lệch 4,92 s | `--wait-all`: bắt đầu lệch 0,00 s, xong lệch 0,03 s |
+| 6. Máy giữa cây bị tắt rồi chạy lại | Các máy con của nó sẽ kẹt | 5/5 máy xong, 2 lần đổi cha, R1 dùng lại 64/229 chunk đã có |
+| 7. Máy chuyển tiếp sửa dữ liệu | Dữ liệu sai lan xuống cả cây | 6 chunk sai bị chặn, 2 lần đổi cha, 5/5 file đúng |
 
-```bash
-croc update       # check croc and prepare the updater when needed
-croc-update       # update the croc active on PATH
-```
+Đọc kết quả:
 
-The updater shows download progress with transferred bytes. Each command asks
-before changing a binary. Pass `--yes` to each command to skip
-its confirmation. Protected directories such as `/usr/local/bin` may still
-require authentication: the command requests `sudo` or `doas` on Unix, or UAC
-approval on Windows. Writable custom prefixes work without elevation:
+- **Mô hình 1 chỉ nhanh hơn gửi lần lượt một chút** (14,63 s so với 16,18 s; phần chênh là bắt tay và băm lặp lại), vì upload của máy gửi vẫn là nút thắt và vẫn phải đẩy 5 bản. Lợi ích chính của nó là một lệnh, mọi người cùng nhận, băm và đọc file một lần, và chia băng thông có kiểm soát.
+- **Mô hình 2 mới rút ngắn thời gian**, vì máy gửi chỉ upload 1 đến khoảng 3 bản. Chuỗi và hybrid luôn xong trước mô hình 1. Cây thường thì chậm hơn mô hình 1 khi máy nhận chỉ upload được 5 MiB/s, vì mỗi máy phải nuôi 2 con; hybrid khắc phục điều này.
+- Mọi số đo khớp công thức lý thuyết trong khoảng 6%. Số đo trên một máy chưa có độ trễ và mất gói như mạng thật (xem mục 7).
 
-```bash
-curl https://getcroc.com | bash -s -- -p "$HOME/.local/bin"
-```
+## 3. Cài đặt
 
-`croc update --check` reports croc release availability without installing;
-`croc-update --check` checks the croc active on `PATH`. Direct helper use selects
-that executable first, including a user-owned installation such as
-`$HOME/go/bin/croc`. If croc is absent from `PATH`, it installs beside the helper.
-Use `croc-update --path /path/to/croc` to select a particular installation.
-When croc is current, `croc update` prints only its up-to-date message. When a
-new release is available, it ensures the helper is ready and prints
-`Run: croc-update`. `croc upgrade` is an alias for `croc update`. Neither binary
-overwrites itself or automatically downgrades a newer installed version.
-
-If an older `croc update` reports that the running executable is not writable,
-run the installer once to obtain this pair. Subsequent upgrades use the commands
-above. Manually extracted standalone archives do not need installer registration.
-Package-managed installations use their owning package manager instead.
-
-When the CLI sends or receives a transfer, it checks for a newer croc release at
-most once every 24 hours. The check runs in the background and any update notice
-is shown after the transfer finishes. Network and release-service failures in
-background checks are ignored; `--quiet` suppresses the notice. Set
-`CROC_DO_CHECK=0` or `CROC_NO_UPDATE_CHECK=1` (`CROC_NO_UPDATE_CHECK` takes `1`, `0`,
-`true` or `false`), or run `croc --no-update-check send [filename]`, to skip the
-check. To keep skipping it, export `CROC_NO_UPDATE_CHECK=1`, or add `--remember` to a
-regular send or receive that uses `--no-update-check`. `--remember` saves all of that
-run's settings, including a receive code, and replaces earlier ones. Each side
-remembers them separately.
-
-### On macOS
-
-Using [Homebrew](https://brew.sh/):
+Cần [Go](https://go.dev/dl/) để build (bản 1.27.3 trở lên, theo `go.mod`):
 
 ```bash
-brew install croc
+git clone -b duy https://github.com/CopiumOD/croc-multi
+cd croc-multi
+go build -o croc.exe .     # Windows
+go build -o croc .         # Linux, macOS
 ```
 
-Using [MacPorts](https://www.macports.org/):
+Nếu đã có sẵn `croc.exe` của nhóm thì chỉ cần chép file đó, không cần Go. Trên Windows, chạy `.\croc.exe` trong thư mục chứa nó (hoặc thêm thư mục đó vào PATH để gõ `croc`).
+
+| Ai | Cần bản nào |
+| --- | --- |
+| Máy gửi | croc-multi |
+| Máy nhận ở mô hình 1 | croc nào cũng được, kể cả croc gốc |
+| Máy nhận ở mô hình 2 | croc-multi (vì cần lệnh `croc join`) |
+
+## 4. Hướng dẫn sử dụng
+
+Các ví dụ dưới đây viết `croc`. Trên Windows thay bằng `.\croc.exe` nếu chưa thêm vào PATH. Cờ chung như `--relay`, `--pass`, `--curve` đặt **trước** tên lệnh (`group`, `join`); cờ riêng đặt sau.
+
+### 4.1 Mô hình 1: `croc group`
+
+**Máy gửi** chạy một lệnh cho cả nhóm:
 
 ```bash
-sudo port selfupdate
-sudo port install croc
+croc group -n 5 bai-giang.mp4
 ```
 
-### On Windows
+Lệnh in ra một mã riêng cho từng người nhận:
 
-You can install the latest release with [Scoop](https://scoop.sh/) or
-[Chocolatey](https://chocolatey.org/):
+```text
+Give each receiver their own command:
+  R1         croc sax-straw-spur
+  R2         croc swirl-lash-slush
+  ...
+```
+
+**Mỗi người nhận** dùng đúng mã của mình, với croc thường:
 
 ```bash
-scoop install croc
+croc sax-straw-spur                  # Windows
+CROC_SECRET=sax-straw-spur croc      # Linux, macOS
 ```
+
+Máy gửi hiện tiến độ của từng người, và in bảng tổng kết khi cả nhóm xong.
+
+Một số cách dùng thường gặp:
 
 ```bash
-choco install croc
+# đặt tên người nhận, người đầu được gấp đôi băng thông, cả nhóm tối đa 10 MiB/s
+croc group --names An,Binh,Chi --weights 2,1,1 --limit 10M bai-giang.mp4
+
+# phát đề thi: đủ 30 người mới bắt đầu gửi, hoặc 10:00 thì gửi dù chưa đủ
+croc group -n 30 --wait-all --start-at 10:00 de-thi.zip
+
+# ghi báo cáo JSON để đo đạc
+croc group -n 5 --limit 20M --report ket-qua.json video.mp4
 ```
 
-### On Debian and Ubuntu
+| Cờ của `croc group` | Ý nghĩa |
+| --- | --- |
+| `-n 5` / `--names An,Binh` | Số người nhận, hoặc danh sách tên |
+| `--limit 20M` | Giới hạn upload chung cho cả nhóm. `20M` là 20 MiB/s, `500K` là 500 KiB/s |
+| `--scheduler drr` | Cách chia băng thông: `drr` (mặc định, có trọng số), `rr`, `equal`, `none` |
+| `--weights 2,1,1` | Trọng số DRR theo thứ tự người nhận |
+| `--wait-all` / `--wait-for 20` | Giữ dữ liệu đến khi đủ cả nhóm / đủ 20 người |
+| `--start-after 5m` / `--start-at 10:00` | Bắt đầu sau một khoảng / vào một giờ (cái nào đến trước thì bắt đầu) |
+| `--retries 3` | Số lần một người rớt được vào lại (chạy lại đúng mã cũ, croc tự gửi tiếp phần thiếu) |
+| `--join-timeout 5m` | Ai chưa vào sau thời gian này thì bị đánh dấu FAILED để nhóm không chờ mãi |
+| `--max-receivers 10` | Số người nhận tối đa (mặc định 10) |
+| `--cache 64M` | Cache dùng chung cho các phiên đọc file (0 = tắt) |
+| `--report run.json` | Ghi báo cáo JSON |
+| `--no-shared-hash`, `--no-shared-source` | Tắt tối ưu, dùng làm đường cơ sở khi đo |
 
-The [pkg.haus archive](https://pkg.haus/) provides third-party Debian packages.
-Follow its repository setup and supported-release instructions before running:
+### 4.2 Mô hình 2: `croc group --peer-assist` và `croc join`
+
+**Máy gửi** thêm `--peer-assist` và chọn kiểu phân phối:
 
 ```bash
-sudo apt install croc
+croc group --peer-assist -n 5 --topology hybrid --wait-all bai-giang.mp4
 ```
 
-For a release that includes upstream `.deb` downloads, download the file matching
-`dpkg --print-architecture` from the [release page](https://github.com/schollz/croc/releases).
-Replace `VERSION` and `ARCH` below with the downloaded filename:
+Lệnh in ra một lệnh `join` riêng cho từng người nhận:
+
+```text
+  R1         croc join think-wish-stung
+  R2         croc join shout-blade-alike
+  ...
+```
+
+**Mỗi người nhận** (Windows, Linux, macOS như nhau):
 
 ```bash
-sudo apt install ./croc_VERSION-1_ARCH.deb
+croc join think-wish-stung
+croc join --out D:\nhan-file think-wish-stung      # lưu vào thư mục khác
 ```
 
-This downloaded-package method also applies to older Debian and Ubuntu releases
-that do not provide croc in their configured repositories. It does not add an APT
-repository; download a newer package to upgrade it.
+**Người nhận phải để chương trình chạy đến khi thấy dòng `The whole group has finished`.** Sau khi tải xong, máy đó vẫn đang chuyển tiếp cho người khác. Ai thoát sớm thì các máy con của họ được chuyển sang máy khác, vẫn xong nhưng chậm hơn.
 
-### On Fedora and openSUSE
+| Cờ của máy gửi | Ý nghĩa |
+| --- | --- |
+| `--peer-assist` | Bật mô hình 2 |
+| `--topology tree\|chain\|star\|hybrid` | Hình dạng phân phối (bảng dưới) |
+| `--fanout 2` | Số máy con của mỗi máy nhận (tree, hybrid) |
+| `--seed-fanout 2` | Số máy nhận lấy thẳng từ máy gửi (mặc định bằng `--fanout`) |
+| `--chunk-size 256K` | Cỡ chunk, từ 4K đến 16M; mỗi chunk có một SHA-256 |
+| `--limit`, `--wait-all`, `--start-at`, `--report`... | Như mô hình 1 |
 
-For a release that includes upstream `.rpm` downloads, choose the file matching
-`rpm --eval '%{_arch}'` from the [release page](https://github.com/schollz/croc/releases).
-Replace `VERSION` and `ARCH` with the downloaded filename:
+| Cờ của `croc join` | Ý nghĩa |
+| --- | --- |
+| `--out thư-mục` | Nơi lưu file (mặc định thư mục hiện tại) |
+| `--upload-limit 5M` | Giới hạn băng thông máy này dùng để chuyển tiếp cho người khác |
+| `--overwrite` | Ghi đè file trùng tên nhưng khác kích thước |
+
+Chọn kiểu phân phối:
+
+| `--topology` | Máy gửi upload | Khi nào dùng |
+| --- | --- | --- |
+| `hybrid` | Khoảng 2 đến 3 bản | **Nên dùng khi không biết mạng của máy nhận.** Cây k=2, cộng thêm link dự phòng từ máy gửi tới các máy ở sâu, chỉ dùng phần băng thông máy gửi còn thừa |
+| `tree` (mặc định) | k bản (`--fanout`) | Máy nhận có upload từ k lần tốc độ cần nhận trở lên |
+| `chain` | 1 bản | Máy nhận nào cũng có upload tốt và ổn định; một máy chậm làm chậm cả chuỗi phía sau |
+| `star` | N bản | Đối chứng, tương đương mô hình 1 |
+
+### 4.3 Dùng trong lớp học hoặc mạng LAN
+
+Mặc định cả hai mô hình dùng relay công cộng của croc. Relay này cho mỗi địa chỉ IP 30 lần vào phòng mỗi phút. Cả lớp ngồi sau một NAT thì dùng chung một IP, nên nhóm lớn dễ chạm giới hạn này và phải chờ (ở mô hình 2, mỗi người nhận cần khoảng 4 đến 6 lần vào phòng, tính cả hai đầu). Khi đó nên tự chạy relay trên một máy trong mạng:
 
 ```bash
-sudo dnf install ./croc-VERSION-1.ARCH.rpm
-# On openSUSE:
-sudo zypper install ./croc-VERSION-1.ARCH.rpm
+croc relay --source-join-limit 500 --room-join-limit 500
 ```
 
-These downloads install the CLI, manual, license notices, and shell completions.
-They require `ca-certificates` and start no background services. Upgrade them
-through the package manager; `croc update` leaves package-owned binaries intact.
-See [Linux packaging](packaging/README.md) for architectures and verification.
+Mọi người thêm `--relay <ip-máy-relay>:9009` vào lệnh của mình, ví dụ `croc --relay 192.168.1.10:9009 join <mã>`. Ở mô hình 2, relay nên đặt trên máy **khác** máy gửi, vì mọi dữ liệu chuyển tiếp đều đi qua relay. Lần đầu chạy relay trên Windows, tường lửa có thể hỏi; chọn cho phép trong mạng riêng (Private).
 
-### On Arch Linux
+### 4.4 Đọc báo cáo `--report`
 
-Install with `pacman`:
+| Trường | Mô hình | Ý nghĩa |
+| --- | --- | --- |
+| `elapsed_s` / `elapsed_seconds` | 1 / 2 | Tổng thời gian chạy của máy gửi |
+| `started_at`, `start_reason` | cả hai | Lúc bắt đầu gửi dữ liệu và lý do (đủ người, đến giờ) |
+| `jain_fairness` | 1 | Độ công bằng Jain: 1 là chia đều tuyệt đối |
+| `hash_computed`, `hash_reused` | 1 | Số lần băm thật và số lần dùng lại kết quả băm |
+| `source.Reads`, `source.DiskReads`, `source.CacheHits` | 1 | Lượt đọc của các phiên, lượt chạm đĩa thật, lượt lấy từ cache |
+| `peers[].throughput_bytes_per_s`, `first_byte_at`, `completed_at` | 1 | Tốc độ và mốc thời gian của từng người |
+| `sender_copies`, `seed_offload` | 2 | Số bản máy gửi đã upload, và phần tải được giảm so với gửi N bản |
+| `reparents` | 2 | Số lần tracker chuyển máy con sang cha mới |
+| `peers[].parent`, `depth`, `forwarded_bytes`, `bad_chunks`, `seconds_from_start` | 2 | Vị trí trong cây, lượng đã chuyển tiếp, số chunk sai đã chặn, lúc xong |
+
+## 5. Kiểm chứng cải tiến bằng kịch bản test
+
+Script `scripts/test-cai-tien.sh` tự chạy 7 kịch bản ở mục 1 trên **một máy**: relay, máy gửi và các máy nhận đều là tiến trình croc nối qua relay cục bộ, nên không cần Internet hay nhiều máy. Upload của từng máy được giả lập bằng `--limit` và `--upload-limit`. Mỗi kịch bản in bảng so sánh, các mục **ĐẠT / CHƯA ĐẠT**, và kiểm tra SHA-256 của mọi bản nhận.
 
 ```bash
-pacman -S croc
+go build -o croc.exe .               # hoặc chép croc.exe có sẵn vào thư mục gốc repo
+bash scripts/test-cai-tien.sh        # chạy cả 7 kịch bản, khoảng 3 đến 5 phút
+bash scripts/test-cai-tien.sh 5 7    # chỉ chạy kịch bản 5 và 7
+bash scripts/test-cai-tien.sh list   # xem danh sách kịch bản
 ```
 
-### On Termux
+Trên Windows, chạy trong **Git Bash** (cài kèm Git for Windows). Script chạy được trên Linux và macOS. Kết quả được ghi vào `ket-qua-test/ket-qua.md`, kèm log và report JSON của từng lượt chạy. Có thể đổi điều kiện bằng biến môi trường, ví dụ `SIZE_MB=20 RECEIVERS=4 LIMIT=10M bash scripts/test-cai-tien.sh`.
 
-Install with `pkg`:
+| Kịch bản | Cải tiến được kiểm | So với |
+| --- | --- | --- |
+| 1 | Một lệnh cho cả nhóm, mọi người nhận cùng lúc | Gửi lần lượt từng người như croc gốc |
+| 2 | Băm và đọc file một lần | Số yêu cầu băm và đọc của 5 phiên |
+| 3 | Chia băng thông DRR có trọng số, không để phí | Thời gian tính theo lý thuyết |
+| 4 | Hẹn giờ `--wait-all` | Gửi ngay khi có người vào |
+| 5 | Mô hình 2 giảm số bản máy gửi upload | Mô hình 1, ở hai mức upload của máy nhận |
+| 6 | Tự gắn lại cây và tải tiếp khi một máy rớt | Lần chạy không có sự cố |
+| 7 | Kiểm tra SHA-256 từng chunk, cô lập máy gian lận | Máy chuyển tiếp sửa dữ liệu (cờ ẩn `croc join --demo-corrupt`) |
+
+Mục tiêu, các bước, tiêu chí đạt và cách demo bằng tay trên nhiều máy của từng kịch bản nằm trong [docs/kich-ban-test.md](docs/kich-ban-test.md).
+
+Kiểm thử tự động bằng Go (cần Go):
 
 ```bash
-pkg install croc
+go test ./src/grouptransfer/ ./src/peerassist/ ./src/cli/
+go test -race ./src/peerassist/
 ```
 
-### On Linux, macOS, and Windows via Conda
+## 6. Kiến trúc và mã nguồn
 
-You can install from [conda-forge](https://github.com/conda-forge/croc-feedstock) globally with [`pixi`](https://pixi.sh/):
+| Phần | Vị trí | Tài liệu |
+| --- | --- | --- |
+| Hook cho croc (5 hook, không đặt thì croc chạy như bản gốc) | `src/croc/group_hooks.go` | [docs/group-transfer.md](docs/group-transfer.md) |
+| Mô hình 1: quản lý phiên, bộ chia băng thông, băm và đọc dùng chung, tiến độ | `src/grouptransfer/` | [docs/group-transfer.md](docs/group-transfer.md) |
+| Mô hình 2: tracker, cây phân phối, giao thức link, kiểm tra chunk, lưu đĩa | `src/peerassist/` | [docs/peer-assisted.md](docs/peer-assisted.md) |
+| Lệnh `croc group`, `croc join` | `src/cli/group.go`, `src/cli/peerassist.go` | mục 4 ở trên |
+| Kịch bản test | `scripts/test-cai-tien.sh` | [docs/kich-ban-test.md](docs/kich-ban-test.md) |
 
-```bash
-pixi global install croc
-```
+Ở mô hình 1, mỗi người nhận là một `croc.Client` độc lập (mã, PAKE, khoá và kết nối riêng); máy gửi chỉ dùng chung phần đọc file, kết quả băm và bộ chia băng thông. Ở mô hình 2, máy gửi vừa là tracker vừa là nguồn đầu tiên: kênh điều khiển với từng người nhận có dạng hình sao, còn dữ liệu chảy theo cây qua relay.
 
-Or install into a particular environment with [`conda`](https://docs.conda.io/projects/conda/):
+## 7. Hạn chế
 
-```bash
-conda install --channel conda-forge croc
-```
+- **Mọi dữ liệu vẫn đi qua relay.** Mô hình 2 giảm tải đường upload của máy gửi, không giảm tải relay. Nó có lợi khi máy gửi ở mạng yếu còn relay đặt trên máy có mạng tốt.
+- **Máy gửi là điểm lỗi duy nhất**: nó vừa là tracker vừa là nguồn đầy đủ duy nhất lúc đầu.
+- Ở mô hình 2, máy cha im lặng (không trả lời yêu cầu chunk) chưa bị phát hiện, vì chưa có thời hạn cho từng yêu cầu. Dữ liệu sai thì luôn bị phát hiện.
+- Số đo mới làm trên một máy, mỗi cấu hình chạy một lần, tối đa 6 người nhận. Bước tiếp theo là đo với độ trễ và mất gói (`tc netem`, Mininet) và trên nhiều máy thật.
+- Mô hình 2 chưa gửi được thư mục rỗng.
 
-### On Linux, macOS via Docker
+## Nguồn gốc và giấy phép
 
-Add the following one-liner function to your ~/.profile (works with any POSIX-compliant shell):
-
-```bash
-croc() { [ $# -eq 0 ] && set -- ""; mkdir -p "$HOME/.config/croc"; docker run --rm -it --user "$(id -u):$(id -g)" -v "$(pwd):/c" -v "$HOME/.config/croc:/.config/croc" -w /c -e CROC_SECRET docker.io/schollz/croc "$@"; }
-```
-
-You can also just paste it in the terminal for current session. On first run Docker will pull the image. `croc` via Docker will only work within the current directory and its subdirectories.
-
-### Build from Source
-
-If you prefer, you can [install Go](https://go.dev/dl/) and build from source (requires Go 1.27.3+):
-
-```bash
-go install github.com/schollz/croc/v11@latest
-```
-
-### On Desktop
-
-Community made desktop apps:
-
-- [CrocApp](https://github.com/bakirgdev/CrocApp) — unofficial native SwiftUI app for Mac, iPhone and iPad ([App Store](https://apps.apple.com/app/crocapp/id6805675003)); embeds croc in-process for send/receive, QR codes, the share sheet and relay hosting.
-
-## Usage
-
-To send a file, simply do:
-
-```bash
-$ croc send [file(s)-or-folder]
-Sending 'file-or-folder' (X MB)
-Code is: code-phrase
-```
-
-Then, to receive the file (or folder) on another computer, run:
-
-```bash
-croc code-phrase
-```
-
-Folder transfers include Git repository metadata (`.git`) without an extra flag,
-using the normal acceptance and overwrite handling. Paths containing `.ssh` or
-`.gnupg` components are still rejected, including case variants.
-
-The code phrase is used to establish password-authenticated key agreement ([PAKE](https://en.wikipedia.org/wiki/Password-authenticated_key_agreement)) which generates a secret key for the sender and recipient to use for end-to-end encryption.
-
-### Share a terminal with `croc ssh`
-
-On Linux, macOS, FreeBSD, or OpenBSD, start a shared terminal with:
-
-```bash
-croc ssh
-```
-
-The host receives separate six-word invitations for read/write and read-only
-participants. On Unix, a participant keeps the invitation out of the process
-list by joining with the command croc prints:
-
-```bash
-CROC_SECRET='six-word-invitation' croc ssh
-```
-
-Everyone sees one persistent terminal. Multiple read/write participants may
-type; read-only participants receive the same output but their input is
-discarded. 
-
-This does not expose an SSH daemon or require an account, public IP, inbound
-port, or SSH key setup. The invitation authenticates an ephemeral Tailcat
-WireGuard path and pins an ephemeral SSH host key. Tailcat uses DERP when it
-cannot establish a direct path; if Tailcat itself is unavailable, the client
-reauthenticates and carries the pinned SSH stream over the ordinary croc relay.
-Remote commands, forwarding, and SFTP are disabled. Anyone who receives an
-invitation has the role printed beside it until the host stops, so treat both
-invitations as secrets. 
-
-See the
-[SSH sharing design and security guide](src/docs/SSH_SHARING.md) for protocol,
-reconnection, platform, relay, and threat-model details.
-
-### Customizations & Options
-
-#### Encrypted temporary storage
-
-When an immediate peer-to-peer transfer is inconvenient, `croc` can upload
-regular files as client-side encrypted ciphertext:
-
-```bash
-croc store [file1] [file2]
-croc store --downloads 3 --expiration 3d [file1] [file2]
-croc store --url https://files.example.com [file1] [file2]
-```
-
-The original `croc send --store` syntax remains supported, with
-`--store-downloads`, `--store-expiration`, and `--store-url` settings.
-
-The command prints a browser link and a CLI token. The transfer expires after
-the selected lifetime, measured from successful upload completion, or after
-its configured number of receivers download, authenticate, and verify every
-file—whichever happens first. The lifetime defaults to one day and accepts
-whole minutes (`m`), hours (`h`), days (`d`), or weeks (`w`). The download
-limit defaults to one. Both values are subject to server policy. Run `croc`
-with no arguments and paste the token at the prompt to receive it. For
-automation, keep the token out of the process list:
-
-```bash
-CROC_STORE_TOKEN='croc-store-v1....' croc --out ./downloads
-```
-
-The browser link has the form
-`https://host/s/id#v1.decryption-key`. The decryption key is after `#` because
-URL fragments are not included in HTTP requests, so the storage service gets
-the opaque transfer ID but not the key. The full link is still a secret: anyone
-who has it can decrypt the files and claim one of the allowed downloads.
-
-While a transfer remains available, its sender can delete it with the locally
-saved revoke receipt:
-
-```bash
-croc --revoke [transfer-id]
-```
-
-Stored mode is opt-in and separate from croc's normal live relay transfers. A
-self-hosted service can be selected with `croc store --url` (or
-`croc send --store --store-url`) or `CROC_STORE_URL`.
-See [the stored-transfer design and operator guide](src/docs/STORED_TRANSFERS.md)
-for protocol, privacy, limits, and deployment details.
-
-#### Using `croc` on Linux or macOS
-
-On Linux and macOS, the sending and receiving process is slightly different to avoid [leaking the secret via the process name](https://nvd.nist.gov/vuln/detail/CVE-2023-43621). You will need to run `croc` with the secret as an environment variable. For example, to receive with the secret `***`:
-
-```bash
-CROC_SECRET=*** croc
-```
-
-For single-user systems, the default behavior can be permanently enabled by running:
-
-```bash
-croc --classic
-```
-
-#### Custom Code Phrase
-
-You can send with your own code phrase (must be at least 6 characters):
-
-```bash
-croc send --code [code-phrase] [file(s)-or-folder]
-```
-
-For default public transfers, SHA-256 of the exact code modulo the ordered
-three-relay pool determines which deployment both peers use. An automatically
-generated sender probes all three relays and generates a normal EFF code that
-maps to the first healthy one to respond. A custom code maps directly without probing
-or fallback. `--relay`, `CROC_RELAY`, `--ip`, and local-only transfers bypass
-this public routing rule. The generated sender caches the winning address in
-`best-relay` alongside croc's other configuration files, then reuses it without
-probing. A relay connection failure removes the cache so the following send
-measures the pool again; deleting the file also forces a new measurement.
-
-#### Allow Overwriting Without Prompt
-
-To automatically overwrite files without prompting, use the `--overwrite` flag:
-
-```bash
-croc --yes --overwrite <code>
-```
-
-#### Keep Both Files Without Prompt
-
-To keep an existing file and receive the incoming one under a new name (e.g. `video (1).mkv`), use the `--rename` flag:
-
-```bash
-croc --yes --rename <code>
-```
-
-#### Excluding Folders
-
-To exclude folders from being sent, use the `--exclude` flag with comma-delimited exclusions. This does a case-insensitive **substring** match against each file's relative path, so any path containing one of the given strings anywhere is excluded:
-
-```bash
-croc send --exclude "node_modules,.venv" [folder]
-```
-
-If you need to exclude one specific file rather than every path containing a substring (for example, two files share a name at different depths and only one should be excluded), use `--exclude-file` instead. It takes comma-delimited relative paths and matches them **exactly**:
-
-```bash
-croc send --exclude-file "subfolder/image.jpg" [folder]
-```
-
-#### Use Pipes - stdin and stdout
-
-You can pipe to `croc`:
-
-```bash
-cat [filename] | croc send
-```
-
-To receive the file to `stdout`, you can use:
-
-```bash
-croc --yes [code-phrase] > out
-```
-
-#### Send Text
-
-To send URLs or short text, use:
-
-```bash
-croc send --text "hello world"
-```
-
-#### Send Multiple Files
-
-You can send multiple files directly by listing the files and/or folders:
-
-```bash
-croc send [file1] [file2] [file3] [folder1] [folder2]
-```
-
-#### Show QR Code
-
-To show QR code (for mobile devices), use:
-
-```bash
-croc send --qr [file(s)-or-folder]
-```
-
-The QR code opens `https://getcroc.com/?code=...`, where the web client
-automatically connects in receive-only mode. `croc send` prints that same
-address as "Or open". `--web-url` or `CROC_WEB_URL` replaces `https://getcroc.com`
-with the origin of a self-hosted croc-web site. This is not `CROC_STORE_URL`.
-
-#### Use a Proxy
-
-You can send files via a proxy by adding `--socks5`:
-
-```bash
-croc --socks5 "127.0.0.1:9050" send SOMEFILE
-```
-
-Relay hostnames are resolved by the proxy, so the client does not need a
-working DNS server to reach the relay. Bare `host:port`, `socks5://host:port`,
-and `socks5h://host:port` all use proxy-side relay DNS. Use an IP address for
-the proxy itself when local DNS is unavailable. Set `--socks5` on both peers
-(or use the `SOCKS5_PROXY` environment variable).
-
-For a network that only permits proxy traffic, use `--transport relay` on the
-sender to use the SOCKS5-capable relay transport for file data. The browser
-client uses the browser's proxy settings for its WebSocket gateway connection;
-the native CLI flag does not configure the browser.
-
-### Data transport selection
-
-The native CLI defaults to `--transport auto`. After the normal three-word-code
-PAKE handshake, two compatible native clients create PAKE-bound Tailcat node
-identities and open one or more TCP streams over an in-process Tailscale
-userspace WireGuard network. Magicsock starts through DERP and promotes the
-connection to a direct UDP path whenever NAT traversal succeeds. If the peer is
-a browser, an older client, or Tailcat setup fails, both clients use croc's
-existing relay data ports. The public spelling `--transport derp` is retained;
-in strict mode it requires Tailcat support and disables croc-relay fallback.
-Public DERP is best effort and may apply fairness limits; see Tailscale's
-[DERP reference](https://tailscale.com/docs/reference/derp-servers) and
-[performance guidance](https://tailscale.com/docs/reference/troubleshooting/poor-performance-tailnet).
-
-
-#### Change Encryption Curve
-
-To choose a different elliptic curve for encryption, use the `--curve` flag:
-
-```bash
-croc --curve p521 <codephrase>
-```
-
-#### Change Hash Algorithm
-
-For faster hashing, use the `imohash` algorithm:
-
-```bash
-croc send --hash imohash SOMEFILE
-```
-
-#### Clipboard Options
-
-By default, the code phrase is copied to your clipboard. To disable this:
-
-```bash
-croc --disable-clipboard send [filename]
-```
-
-To copy the full command with the secret as an environment variable (useful on Linux/macOS):
-
-```bash
-croc --extended-clipboard send [filename]
-```
-
-This copies the full command like `CROC_SECRET="code-phrase" croc` (including any relay/pass flags).
-
-#### Quiet Mode
-
-To suppress all output (useful for scripts and automation):
-
-```bash
-croc --quiet send [filename]
-```
-
-#### Self-host Relay
-
-You can run your own relay:
-
-```bash
-croc relay
-```
-
-By default, it uses TCP ports 9009-9013. You can customize the ports (e.g., `croc relay --ports 1111,1112`), but at least **2** ports are required.
-
-Each relay port allows 64 incomplete handshakes in total and 32 per source IP.
-Clients must send their first complete protocol message within 60 seconds and
-finish the handshake within 5 minutes. Croc sends the first message automatically;
-these deadlines do not limit how long an authenticated sender can wait for a
-receiver or how long a transfer can run. Existing room and connection timeouts
-still apply.
-
-Use `--max-pending-handshakes`, `--max-pending-handshakes-per-source`,
-`--first-message-timeout`, and `--handshake-timeout` to adjust these limits.
-Their environment variables are `CROC_MAX_PENDING_HANDSHAKES`,
-`CROC_MAX_PENDING_HANDSHAKES_PER_SOURCE`, `CROC_FIRST_MESSAGE_TIMEOUT`, and
-`CROC_HANDSHAKE_TIMEOUT`. All values must be positive; the total limit and overall
-timeout always bound the per-source allowance and first-message timeout.
-
-Users behind the same NAT or proxy share a source allowance, including browser
-users connecting through the same croc-web bridge. Raising the per-source limit
-to the total limit removes the protection against one source filling the pool.
-These concurrent handshake limits are separate from the source and room join
-rate limits. Fast-admission tokens also use the bounded handshake pool; several
-source IPs can still fill it.
-
-To send files using your relay:
-
-```bash
-croc --relay "myrelay.example.com:9009" send [filename]
-```
-
-Point the printed receive link and QR code at your croc-web site with
-`--web-url` or `CROC_WEB_URL`. This is the website origin, not `CROC_STORE_URL`.
-
-```bash
-croc --relay "myrelay.example.com:9009" --web-url "https://mycroc.example.com" send [filename]
-```
-
-#### Self-host Relay with Docker
-
-You can also run a relay with Docker:
-
-```bash
-docker run -d -p 9009-9013:9009-9013 -e CROC_PASS='YOURPASSWORD' docker.io/schollz/croc
-```
-
-To send files using your custom relay:
-
-```bash
-croc --pass YOURPASSWORD --relay "myreal.example.com:9009" send [filename]
-```
-
-To use custom ports, set `CROC_PORTS` (comma-separated) or `CROC_PORT` (base port):
-
-```bash
-docker run -d -p 9010-9011:9010-9011 -e CROC_PORTS='9010,9011' -e CROC_PASS='YOURPASSWORD' docker.io/schollz/croc
-```
-
-#### Web client
-
-The React/Vite client in [`web/`](web/) can send and receive multiple files and
-join `croc ssh` sessions hosted by normal CLI peers. File and text transfers use native TypeScript and browser APIs without WebAssembly.
-The production client and the separate SSH WebAssembly runtime are bundled only in the standalone `croc-web` server, keeping generated
-assets and web-server code out of the cross-platform `croc` binary. Linux
-amd64 builds of `croc-web` are published separately with each release. It
-serves both the site and its same-origin WebSocket relay:
-
-```bash
-croc-web getcroc.com
-```
-
-This binds to `127.0.0.1:9014` by default for an HTTPS reverse proxy. `/`
-serves the website and `/ws` bridges to the code-selected public relay at
-`1.getcroc.com`, `2.getcroc.com`, `3.getcroc.com`, or `4.getcroc.com`. For a directly
-accessible local development server, `croc-web localhost:5173` binds and
-serves on `localhost:5173`. Use `--bind`, `--relays`, and `--ports` before the
-website address to customize the local listener or upstream croc relay.
-
-Run `make build-web` to generate the ignored production assets and build a
-local server. See [`web/README.md`](web/README.md) for frontend development,
-custom relay, and reverse-proxy instructions.
-
-## Deployment
-
-### Disco
-
-[Disco](https://disco.cloud/) is used to deploy. The root [`Dockerfile`](Dockerfile) and [`disco.json`](disco.json) deploy the
-`croc-web` web client and `croc` TCP relay as two Disco services built from the
-same image.
-Disco serves the website over HTTPS, while relay ports 9009-9017 are published
-directly as TCP ports.
-
-Set the deployment environment variables with:
-
-```bash
-disco env:set \
-  SITE_URL=yoururl.com \
-  CROC_RELAY_PORTS=9009,9010,9011,9012,9013,9014,9015,9016,9017 \
-  CROC_PASS=yourpass \
-  --project croc
-```
-
-`SITE_URL` must be the public website hostname without `https://`. Change the
-project name if it is not `croc`. The `web` service mounts the named
-`croc-store` volume at `/www/croc/storage`, which is also its configured
-`--store-dir`, so stored ciphertext and metadata survive container replacement
-and redeployment. The `web` service also reserves published TCP port 9020 and
-maps it to unused container port 65535. This deliberate port collision makes
-Disco stop the previous volume-owning web service before starting its
-replacement, avoiding concurrent access to the store. Port 9020 carries no
-application traffic and should remain blocked by the server firewall.
-
-Stored-upload policy can be set per deployment without editing `disco.json`:
-
-```bash
-disco env:set \
-  CROC_STORE_CREATE_RATE=60 \
-  CROC_STORE_ACTIVE_UPLOADS=10 \
-  CROC_STORE_UPLOAD_TIMEOUT=5m \
-  CROC_STORE_TRUSTED_PROXY=VERIFIED_PROXY_IP/32 \
-  --project croc --disco YOUR_DISCO_HOST
-```
-
-Replace the proxy placeholder with the socket source address seen by croc.
-With Docker Swarm routing, this can be the `lb-disco-main` endpoint shown by
-`docker network inspect disco-main`, rather than Caddy's container address.
-Verify the source on each instance and again after Docker network changes.
-Caddy's normal forwarding configuration supplies `X-Forwarded-For`; verify
-that different external clients remain distinct and that a forged incoming
-header cannot choose their accounting IP. Do not edit Disco-generated Caddy
-configuration or trust an entire private network to work around a mismatch.
-
-The values above are deployment overrides; croc's defaults remain five creation
-attempts per hour and two unfinished uploads per IP. `CROC_STORE_DOWNLOADS`
-controls downloads from each link and does not raise upload limits. See the
-[stored-transfer operator guide](src/docs/STORED_TRANSFERS.md) for timeout,
-cleanup, and rate-limit response behavior.
-
-The ports in `CROC_RELAY_PORTS` must match the `publishedPorts` entries in
-the `relay` service in [`disco.json`](disco.json); do not include the web
-service's deployment-only port 9020. Disco cannot generate host port mappings
-from an environment variable. Make sure the relay TCP ports are also open in
-the server's firewall or cloud security group.
-
-## Acknowledgements
-
-`croc` has evolved through many iterations, and I am thankful for the contributions! Special thanks to:
-
-- [@warner](https://github.com/warner) for the [idea](https://github.com/magic-wormhole/magic-wormhole)
-- [@tscholl2](https://github.com/tscholl2) for the [encryption gists](https://gist.github.com/tscholl2/dc7dc15dc132ea70a98e8542fefffa28)
-- [@skorokithakis](https://github.com/skorokithakis) for [proxying two connections](https://www.stavros.io/posts/proxying-two-connections-go/)
-
-And many more!
+Dựa trên [croc](https://github.com/schollz/croc) của Zack Scholl, giấy phép MIT (xem [LICENSE](LICENSE)). Các phần thêm mới dùng cùng giấy phép.

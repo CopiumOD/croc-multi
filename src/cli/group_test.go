@@ -86,3 +86,23 @@ func TestParseGroupStart(t *testing.T) {
 		}
 	}
 }
+
+func TestDemoCorruptFlipsOneByteOfACopy(t *testing.T) {
+	if demoCorrupt(false) != nil {
+		t.Fatal("without --demo-corrupt no tamper hook may be installed")
+	}
+	in := []byte("0123456789")
+	out := demoCorrupt(true)(3, in)
+	if string(in) != "0123456789" {
+		t.Fatalf("the hook must not change the stored chunk, got %q", in)
+	}
+	diff := 0
+	for i := range in {
+		if in[i] != out[i] {
+			diff++
+		}
+	}
+	if len(out) != len(in) || diff != 1 {
+		t.Fatalf("want exactly one changed byte, got %d in %q", diff, out)
+	}
+}

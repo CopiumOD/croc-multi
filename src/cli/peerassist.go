@@ -292,6 +292,7 @@ The code can also be given in CROC_SECRET, or typed at the prompt.`,
 			&cli.BoolFlag{Name: "overwrite", Usage: "replace existing files of a different size"},
 			&cli.StringFlag{Name: "upload-limit", Usage: "cap what you forward to other receivers, e.g. 5M (bytes/s)"},
 			&cli.DurationFlag{Name: "interval", Value: 2 * time.Second, Usage: "how often to print progress"},
+			&cli.BoolFlag{Name: "demo-corrupt", Hidden: true, Usage: "demo only: flip one byte in every chunk this receiver forwards, to show that the others reject it"},
 		},
 		Action: joinReceive,
 	}
@@ -326,6 +327,7 @@ func joinReceive(c *cli.Context) error {
 	res, err := peerassist.Join(c.Context, peerassist.JoinConfig{
 		Code: code, Relay: opts.RelayAddress, RelayPassword: determinePass(c), Curve: c.String("curve"),
 		OutDir: c.String("out"), Overwrite: c.Bool("overwrite"), UploadLimit: upLimit,
+		Tamper: demoCorrupt(c.Bool("demo-corrupt")),
 		OnManifest: func(m *peerassist.Manifest, id string, resumed int) {
 			fmt.Printf("Joined as %s: %d file(s), %s in %d chunks", id, len(m.Files), humanSize(m.Total), m.Chunks())
 			if resumed > 0 {
@@ -376,4 +378,21 @@ func joinReceive(c *cli.Context) error {
 	}
 	fmt.Printf("Done: %s saved in %s. The whole group has finished.\n", humanSize(res.Manifest.Total), c.String("out"))
 	return nil
+}
+
+// demoCorrupt backs the hidden "croc join --demo-corrupt" flag: this receiver
+// flips one byte in every chunk it forwards, so a demo can show the others
+// rejecting the chunk (SHA-256 mismatch), cutting the link after 3 bad chunks
+// and moving to another parent. Its own copy stays correct.
+func demoCorrupt(on bool) func(int, []byte) []byte {
+	if !on {
+		return nil
+	}
+	return func(_ int, data []byte) []byte {
+		out := append([]byte(nil), data...)
+		if len(out) > 0 {
+			out[len(out)/2] ^= 0xff
+		}
+		return out
+	}
 }

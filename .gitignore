@@ -41,3 +41,6 @@ tmp/
 /src/webassets/dist/*
 !/src/webassets/dist/.gitkeep
 croc2
+
+# Kết quả của scripts/test-cai-tien.sh
+/ket-qua-test/
